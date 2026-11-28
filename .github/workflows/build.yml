@@ -1,0 +1,110 @@
+# Builds the image and, on main only, publishes it to GHCR with an SBOM, build provenance and a
+# signed GitHub attestation. PRs (including forks) build and test it with read-only permissions.
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .github/workflows/build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/garymike/caddy-sablier
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Work out the tag
+        id: tag
+        run: |
+          caddy=$(sed -n 's/^FROM docker.io\/library\/caddy:\([0-9.]*\)$/\1/p' Dockerfile)
+          plugin=$(sed -n 's/^ARG SABLIER_PLUGIN_VERSION=v//p' Dockerfile)
+          [ -n "$caddy" ] && [ -n "$plugin" ]
+          grep -q "^FROM docker.io/library/caddy:${caddy}-builder " Dockerfile
+          echo "tag=${caddy}-sablier${plugin}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build (no publish)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: caddy-sablier:test
+
+      - name: Check the plugin, the default user and a hardened non-root start
+        run: |
+          docker run --rm caddy-sablier:test caddy list-modules | grep -x 'http.handlers.sablier'
+          [ "$(docker run --rm caddy-sablier:test id -u)" != 0 ] || { echo "::error::image runs as root by default"; exit 1; }
+          docker run --rm --user 10001:10001 --cap-drop ALL --cap-add NET_BIND_SERVICE \
+            --security-opt no-new-privileges:true caddy-sablier:test caddy version
+
+  # Main only, after the test job: the only job with write permissions, and it never runs PR code.
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write        # signs the attestation (Sigstore, via GitHub)
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.IMAGE }}:${{ needs.test.outputs.tag }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Show the digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAG: ${{ needs.test.outputs.tag }}
+        run: |
+          echo "### Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${IMAGE}:${TAG}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -7,6 +7,4 @@
 
 visibility: public
 purpose: >
-  GitHub repository template pre-wired with security defaults — gitleaks,
-  Dependabot, weekly security audit via security-workflows, SECURITY.md,
-  PR template, .editorconfig, and .gitignore. Use when creating any new repo.
+  Caddy container image with the Sablier plugin, built and attested in CI.

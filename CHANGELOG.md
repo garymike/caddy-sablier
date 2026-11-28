@@ -10,7 +10,8 @@ See [RELEASING.md](RELEASING.md) for how to cut a release.
 
 ## [Unreleased]
 
-<!-- Add changes here as you work. Move to a versioned section on release. -->
+### Added
+- Caddy 2.11.9 with sablier-caddy-plugin v1.0.2, published to GHCR with an SBOM and a signed attestation.
 
 ---
 
