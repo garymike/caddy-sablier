@@ -1,0 +1,82 @@
+# Publishes the image to GHCR with an SBOM, build provenance and a signed GitHub attestation,
+# on main only, after build.yml has built and tested the same tree. Kept out of build.yml so
+# the workflow Dependabot branches re-run holds no write permission.
+#
+# A Dependabot auto-merge is made with GITHUB_TOKEN, which does not trigger this push workflow.
+# Docker updates in this repo are not auto-merged (level `scanned`), so a merged Caddy bump comes
+# from a person and publishes as before; run it by hand if one ever arrives another way.
+name: publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .github/workflows/build.yml
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/garymike/caddy-sablier
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  # Main only, after the test job: the only job with write permissions, and it never runs PR code.
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write        # signs the attestation (Sigstore, via GitHub)
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.IMAGE }}:${{ needs.test.outputs.tag }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Show the digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAG: ${{ needs.test.outputs.tag }}
+        run: |
+          echo "### Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${IMAGE}:${TAG}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
