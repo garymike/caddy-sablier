@@ -13,6 +13,9 @@ See [RELEASING.md](RELEASING.md) for how to cut a release.
 ### Added
 - Caddy 2.11.9 with sablier-caddy-plugin v1.0.2, published to GHCR with an SBOM and a signed attestation.
 
+### Changed
+- The security policy now comes from the account default in `garymike/.github`. This repository's own `SECURITY.md` is removed, and so is the pull request checklist line that asked to update it.
+
 ---
 
 <!-- Example entry:
